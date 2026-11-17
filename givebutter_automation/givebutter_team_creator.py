@@ -362,11 +362,17 @@ def main():
     else:
         team_members = []
 
-    with open(args.request_har, "r", encoding="utf-8") as file:
-        sample_internal_request = json.load(file)
-
     api_requests = get_public_api_session(args.api_key)
-    internal_api_requests = create_internal_api_session(sample_internal_request)
+
+
+    if args.request_har:
+        with open(args.request_har, "r", encoding="utf-8") as file:
+            sample_internal_request = json.load(file)
+            internal_api_requests = create_internal_api_session(sample_internal_request)
+    else:
+        internal_api_requests = None
+
+    
 
     results = create_campaigns_and_teammmembers(
         campaign_titles, team_members, api_requests, internal_api_requests
