@@ -213,6 +213,57 @@ __givebutter__contact__api__options__ = """{
 }
 """
 
+# TODO: Map the friendly names that an export uses:
+#
+# Givebutter Contact ID
+# Contact External ID
+# Contact Since
+# Prefix
+# First Name
+# Preferred First Name
+# Middle Name
+# Last Name
+# Suffix
+# Date of Birth
+# Gender
+# Pronouns
+# Employer
+# Title
+# Primary Email
+# Additional Emails
+# Primary Phone
+# Additional Phones
+# Address Line 1
+# Address Line 2
+# City
+# State
+# Postal Code
+# Country
+# Additional Addresses
+# Website
+# Twitter
+# LinkedIn
+# Facebook
+# TikTok
+# Instagram
+# Recurring Contributions
+# Total Contributions
+# Last Donation Amount
+# Total Soft Credits
+# Engage Email Subscribed
+# Engage SMS Subscribed
+# Engage Mail Subscribed
+# Tags
+# Notes
+# Household ID
+# Household
+# Household Primary Contact
+# Date Created (UTC)
+# Last Modified (UTC)
+# VANID
+# 
+
+
 
 def get_valid_fields():
     """Get the list of valid fields from the API description.
@@ -327,7 +378,7 @@ def main():
             # Pause briefly to handle rate limits gracefully
             # TODO: Rate limit to much faster!
             # API limit is normally 500RPS and it'll report a 429 if exceeded.
-            time.sleep(0.1)
+            time.sleep(0.01)
 
         print(f"\n--- Batch Process Finished ---")
         print(f"Successfully updated: {success_count}")
