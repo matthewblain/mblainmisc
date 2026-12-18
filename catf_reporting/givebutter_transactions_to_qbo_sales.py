@@ -28,7 +28,7 @@ Usage:
     python givebutter_to_qbo_api.py --sales-receipts tx.csv --payouts payouts.csv
 
 
-
+Author: Gemini at the prompting (and testing) of mblain.
 """
 
 import argparse
@@ -48,17 +48,17 @@ __version__ = "2.0.0"
 
 # --- QBO Configuration Constants ---
 DEPOSIT_TO_ACCOUNT_REF = {
-    "value": "4",  # TODO: Replace with your Undeposited Funds or clearing account ID
-    "name": "Undeposited Funds",
+    "value": "32",
+    "name": "Payments to Deposit",
 }
 
 GIVEBUTTER_FUNDS_ACCOUNT_REF = {
-    "value": "1150040000",  # TODO: Replace with your Givebutter Funds bank account ID
-    "name": "Givebutter Funds",
+    "value": "1150040005",  # TODO: Replace with your Givebutter Funds bank account ID
+    "name": "GiveButter balance account",
 }
 
 FEES_EXPENSE_ACCOUNT_REF = {
-    "value": "1150040001",  # TODO: Replace with your Givebutter Fees expense account ID
+    "value": "1150040006",
     "name": "Givebutter Fees",
 }
 
@@ -68,8 +68,31 @@ GIVEBUTTER_VENDOR_REF = {
 }
 
 
-FUND_ITEM_MAP_MAP = {
-    "sandbox": {
+FUND_ITEM_MAP = {
+    "CAMTBImpactFund": {
+        "value": "",  # TODO: Fill this in
+        "name": "The CAMTB Impact Fund",
+    },
+    "TeenAmbassador": {
+        "value": "",  # TODO: Fill this in
+        "name": "The Teen Ambassador Fund",
+    },
+    "Unrestricted": {
+        "value": "",  # TODO: Fill this in
+        "name": "Unrestricted Donation",
+    },
+}
+
+if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
+    # Swap over to 'sandbox' data.
+
+    DEPOSIT_TO_ACCOUNT_REF = {
+        "value": "4",
+        "name": "Undeposited Funds",
+    }
+
+
+    FUND_ITEM_MAP = {
         "CAMTBImpactFund": {
             "value": "23",
             "name": "The CAMTB Impact Fund",
@@ -82,24 +105,27 @@ FUND_ITEM_MAP_MAP = {
             "value": "26",  # TODO: Replace with actual QBO Item ID
             "name": "Unrestricted Donation",
         },
-    },
-    "production": {
-        "CAMTBImpactFund": {
-            "value": "",  # TODO: Fill this in
-            "name": "The CAMTB Impact Fund",
-        },
-        "TeenAmbassador": {
-            "value": "",  # TODO: Fill this in
-            "name": "The Teen Ambassador Fund",
-        },
-        "Unrestricted": {
-            "value": "",  # TODO: Fill this in
-            "name": "Unrestricted Donation",
-        },
-    },
-}
+    }
 
-FUND_ITEM_MAP = FUND_ITEM_MAP_MAP[os.environ.get("QBO_ENV", "sandbox").lower()]
+    DEPOSIT_TO_ACCOUNT_REF = {
+        "value": "4",  # TODO: Replace with your Undeposited Funds or clearing account ID
+        "name": "Undeposited Funds",
+    }
+
+    GIVEBUTTER_FUNDS_ACCOUNT_REF = {
+        "value": "1150040000",  # TODO: Replace with your Givebutter Funds bank account ID
+        "name": "Givebutter Funds",
+    }
+
+    FEES_EXPENSE_ACCOUNT_REF = {
+        "value": "1150040001",  # TODO: Replace with your Givebutter Fees expense account ID
+        "name": "Givebutter Fees",
+    }
+
+    GIVEBUTTER_VENDOR_REF = {
+        "value": "63",
+        "type": "VENDOR",
+    }
 
 
 DEFAULT_FUND_CODE = "Unrestricted"
@@ -279,8 +305,7 @@ def find_sales_receipt_by_doc_number(base_url, realm_id, access_token, doc_numbe
         return None
     r = receipts[0]
     return str(r["Id"]), float(r["TotalAmt"]), r.get("PrivateNote", "")
-    
-    
+
 
 def create_sales_receipt(base_url, realm_id, access_token, payload):
     """Posts a new SalesReceipt payload to QuickBooks Online."""
@@ -410,12 +435,10 @@ def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=No
         "PrivateNote": memo,
         "Line": lines,
     }
-	
+
 
 def create_deposit(base_url, realm_id, access_token, payload):
     """Posts a new Deposit payload to QuickBooks Online."""
-    import pprint
-    pprint.pprint(payload)
     resp = requests.post(
         f"{base_url}/{realm_id}/deposit",
         headers=qbo_headers(access_token),
@@ -442,11 +465,10 @@ def is_already_deposited_error(resp):
                 return True
     return False
 
+
 def process_payouts(csv_file, qbo_session=None, dry_run=False):
     """Reads a Givebutter payout CSV and creates one QBO Deposit per Transaction Ref #."""
-    tx_batches = defaultdict(
-        lambda: {"doc_numbers": set(), "fee_total": Decimal("0")}
-    )
+    tx_batches = defaultdict(lambda: {"doc_numbers": set(), "fee_total": Decimal("0")})
 
     with open(csv_file, mode="r", encoding="utf-8-sig") as infile:
         reader = csv.DictReader(infile)
@@ -478,7 +500,7 @@ def process_payouts(csv_file, qbo_session=None, dry_run=False):
     skipped = 0
 
     for (tx_ref, payout_ref, posted_date), batch in sorted(tx_batches.items()):
-        
+
         if not batch["doc_numbers"]:
             skipped += 1
             continue
