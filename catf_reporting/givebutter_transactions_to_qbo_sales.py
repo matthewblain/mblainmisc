@@ -262,11 +262,11 @@ def build_sales_receipt_payload(row):
 
 
 def find_sales_receipt_by_doc_number(base_url, realm_id, access_token, doc_number):
-    """Returns (Id, TotalAmt, lines) where lines is [(line_id, amount), ...]."""
+    """Returns (Id, TotalAmt, private_note) for a SalesReceipt matching DocNumber."""
     if not doc_number:
         return None
     safe_doc = doc_number.replace("'", "\\'")
-    sql = f"SELECT * FROM SalesReceipt WHERE DocNumber = '{safe_doc}'"
+    sql = f"SELECT Id, TotalAmt, PrivateNote FROM SalesReceipt WHERE DocNumber = '{safe_doc}'"
     resp = requests.get(
         f"{base_url}/{realm_id}/query",
         headers=qbo_headers(access_token),
@@ -277,15 +277,10 @@ def find_sales_receipt_by_doc_number(base_url, realm_id, access_token, doc_numbe
     receipts = resp.json().get("QueryResponse", {}).get("SalesReceipt", [])
     if not receipts:
         return None
-
-    receipt = receipts[0]
-    receipt_lines = []
-    for line in receipt.get("Line", []):
-        if line.get("DetailType") == "SalesItemLineDetail" and line.get("Id"):
-            receipt_lines.append((str(line["Id"]), float(line["Amount"])))
-
-    return str(receipt["Id"]), float(receipt["TotalAmt"]), receipt_lines
-
+    r = receipts[0]
+    return str(r["Id"]), float(r["TotalAmt"]), r.get("PrivateNote", "")
+    
+    
 
 def create_sales_receipt(base_url, realm_id, access_token, payload):
     """Posts a new SalesReceipt payload to QuickBooks Online."""
@@ -346,7 +341,7 @@ def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
 
 
 def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=None):
-    """Builds a QBO Deposit JSON payload linking all SalesReceipt item lines."""
+    """Builds a QBO Deposit payload linking full SalesReceipts (TxnLineId='0')."""
     base_url, realm_id, access_token = qbo_session or (None, None, None)
     lines = []
 
@@ -355,11 +350,12 @@ def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=No
             lines.append(
                 {
                     "Amount": None,
+                    "DepositLineDetail": {"CheckNum": doc_num},
                     "LinkedTxn": [
                         {
                             "TxnId": f"<lookup:{doc_num}>",
                             "TxnType": "SalesReceipt",
-                            "TxnLineId": "<line_id>",
+                            "TxnLineId": "0",
                         }
                     ],
                 }
@@ -376,20 +372,21 @@ def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=No
             )
             continue
 
-        txn_id, _total_amt, receipt_lines = match
-        for line_id, line_amt in receipt_lines:
-            lines.append(
+        txn_id, total_amt, private_note = match
+        line = {
+            "Amount": total_amt,
+            "DepositLineDetail": {"CheckNum": doc_num},
+            "LinkedTxn": [
                 {
-                    "Amount": line_amt,
-                    "LinkedTxn": [
-                        {
-                            "TxnId": txn_id,
-                            "TxnType": "SalesReceipt",
-                            "TxnLineId": line_id,
-                        }
-                    ],
+                    "TxnId": txn_id,
+                    "TxnType": "SalesReceipt",
+                    "TxnLineId": "0",
                 }
-            )
+            ],
+        }
+        if private_note:
+            line["Description"] = private_note
+        lines.append(line)
 
     if not lines:
         return None
@@ -400,7 +397,10 @@ def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=No
                 "Amount": float(-abs(fee_total.quantize(Decimal("0.01")))),
                 "DetailType": "DepositLineDetail",
                 "Description": "Givebutter Fees",
-                "DepositLineDetail": {"AccountRef": FEES_EXPENSE_ACCOUNT_REF},
+                "DepositLineDetail": {
+                    "AccountRef": FEES_EXPENSE_ACCOUNT_REF,
+                    "Entity": GIVEBUTTER_VENDOR_REF,
+                },
             }
         )
 
@@ -410,7 +410,7 @@ def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=No
         "PrivateNote": memo,
         "Line": lines,
     }
-
+	
 
 def create_deposit(base_url, realm_id, access_token, payload):
     """Posts a new Deposit payload to QuickBooks Online."""
@@ -425,6 +425,22 @@ def create_deposit(base_url, realm_id, access_token, payload):
     resp.raise_for_status()
     return resp.json()["Deposit"]
 
+
+def is_already_deposited_error(resp):
+    """Returns True if QBO 6000 explicitly indicates a duplicate/linked deposit."""
+    if resp.status_code != 400:
+        return False
+    try:
+        errors = resp.json().get("Fault", {}).get("Error", [])
+    except ValueError:
+        return False
+
+    for err in errors:
+        if str(err.get("code")) == "6000":
+            detail = (err.get("Detail") or "").lower()
+            if "already been applied" in detail or "already deposited" in detail:
+                return True
+    return False
 
 def process_payouts(csv_file, qbo_session=None, dry_run=False):
     """Reads a Givebutter payout CSV and creates one QBO Deposit per Transaction Ref #."""
@@ -489,7 +505,18 @@ def process_payouts(csv_file, qbo_session=None, dry_run=False):
             continue
 
         base_url, realm_id, access_token = qbo_session
-        deposit = create_deposit(base_url, realm_id, access_token, payload)
+        try:
+            deposit = create_deposit(base_url, realm_id, access_token, payload)
+        except requests.HTTPError as e:
+            if e.response is not None and is_already_deposited_error(e.response):
+                print(
+                    f"Warning: Skipping TxRef='{tx_ref}' — "
+                    f"already applied to a Deposit in QBO.",
+                    file=sys.stderr,
+                )
+                skipped += 1
+                continue
+            raise
         print(
             f"Created Deposit Id={deposit['Id']} "
             f"TxRef='{tx_ref}' Date={posted_date} Total={deposit['TotalAmt']}"
