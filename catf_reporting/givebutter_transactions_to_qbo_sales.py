@@ -91,7 +91,6 @@ if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
         "name": "Undeposited Funds",
     }
 
-
     FUND_ITEM_MAP = {
         "CAMTBImpactFund": {
             "value": "23",
@@ -226,14 +225,8 @@ def get_item_ref(fund_code, ref_num=""):
 
 def build_sales_receipt_payload(row):
     """Builds a QBO SalesReceipt JSON payload from a Givebutter transaction row."""
+
     ref_num = (row.get("Reference Number") or "").strip()
-    customer_id = (row.get("Contact External ID") or "").strip()
-    if not customer_id:
-        print(
-            f"Warning: Skipping transaction '{ref_num}' (missing Contact External ID).",
-            file=sys.stderr,
-        )
-        return None
 
     amount = parse_decimal(row.get("Amount"))
     fee_covered = parse_decimal(row.get("Fee Covered"))
@@ -319,11 +312,36 @@ def create_sales_receipt(base_url, realm_id, access_token, payload):
     return resp.json()["SalesReceipt"]
 
 
+def get_contact_info(row):
+    CONTACT_INFO_COLUMNS = [
+        "Contact ID",
+        "Contact External ID",
+        "Contact First Name",
+        "Contact Last Name",
+        "Contact Preferred First Name",
+        "Contact Type",
+        "Contact Company Name",
+        "Contact Email",
+        "Contact Phone",
+        "Contact Address Line 1",
+        "Contact Address Line 2",
+        "Contact City",
+        "Contact State",
+        "Contact Postal Code",
+        "Contact Country",
+    ]
+
+    contact_info = dict([(c, row.get(c, "").strip()) for c in CONTACT_INFO_COLUMNS])
+    return contact_info
+
+
 def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
     """Reads a Givebutter transaction CSV and creates SalesReceipts in QBO."""
     base_url, realm_id, access_token = qbo_session or (None, None, None)
     created = 0
     skipped = 0
+
+    missing_customers = {}
 
     with open(csv_file, mode="r", encoding="utf-8-sig") as infile:
         reader = csv.DictReader(infile)
@@ -334,6 +352,29 @@ def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
             status = (row.get("Status Friendly") or "").strip().lower()
             if status and status not in ("succeeded", "paid", "completed"):
                 skipped += 1
+                continue
+
+            ref_num = (row.get("Reference Number") or "").strip()
+
+            tx_external_id = (row.get("Transaction External ID") or "").strip()
+            if tx_external_id:
+                print(
+                    f"Note: Skipping transaction '{ref_num}'. Already has External ID {tx_external_id}.",
+                    file=sys.stderr,
+                )
+                skipped += 1
+                continue
+
+            customer_id = (row.get("Contact External ID") or "").strip()
+            if not customer_id:
+                print(
+                    f"Warning: Skipping transaction '{ref_num}' (missing Contact External ID).",
+                    file=sys.stderr,
+                )
+                skipped += 1
+                contact_id = (row.get("Contact ID") or "").strip()
+                if contact_id not in missing_customers:
+                    missing_customers[contact_id] = get_contact_info(row)
                 continue
 
             payload = build_sales_receipt_payload(row)
@@ -363,6 +404,8 @@ def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
             created += 1
 
     print(f"SalesReceipts summary — Created/Previewed: {created}, Skipped: {skipped}.")
+    print(f"Missing Customer ID for {len(missing_customers)}.")
+    return missing_customers
 
 
 def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=None):
@@ -580,12 +623,18 @@ def main():
         qbo_session = None if args.dry_run else get_qbo_session()
 
         if args.sales_receipts:
-            process_sales_receipts(
+            missing_customers = process_sales_receipts(
                 args.sales_receipts, qbo_session=qbo_session, dry_run=args.dry_run
             )
+        else:
+            missing_customers = None
 
         if args.payouts:
             process_payouts(args.payouts, qbo_session=qbo_session, dry_run=args.dry_run)
+
+        if missing_customers:
+            print("Missing Customers")
+            print(json.dumps(missing_customers, indent=2))
 
     except FileNotFoundError as e:
         print(f"Error: File not found - {e.filename}", file=sys.stderr)
