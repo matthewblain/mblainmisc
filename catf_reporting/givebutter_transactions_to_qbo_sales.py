@@ -47,41 +47,7 @@ __author__ = "CAMTB"
 __version__ = "2.0.0"
 
 # --- QBO Configuration Constants ---
-DEPOSIT_TO_ACCOUNT_REF = {
-    "value": "32",
-    "name": "Payments to Deposit",
-}
 
-GIVEBUTTER_FUNDS_ACCOUNT_REF = {
-    "value": "1150040005",  # TODO: Replace with your Givebutter Funds bank account ID
-    "name": "GiveButter balance account",
-}
-
-FEES_EXPENSE_ACCOUNT_REF = {
-    "value": "1150040006",
-    "name": "Givebutter Fees",
-}
-
-GIVEBUTTER_VENDOR_REF = {
-    "value": "63",
-    "type": "VENDOR",
-}
-
-
-FUND_ITEM_MAP = {
-    "CAMTBImpactFund": {
-        "value": "",  # TODO: Fill this in
-        "name": "The CAMTB Impact Fund",
-    },
-    "TeenAmbassador": {
-        "value": "",  # TODO: Fill this in
-        "name": "The Teen Ambassador Fund",
-    },
-    "Unrestricted": {
-        "value": "",  # TODO: Fill this in
-        "name": "Unrestricted Donation",
-    },
-}
 
 if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
     # Swap over to 'sandbox' data.
@@ -101,29 +67,59 @@ if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
             "name": "The Teen Ambassador Fund",
         },
         "Unrestricted": {
-            "value": "26",  # TODO: Replace with actual QBO Item ID
+            "value": "26",
             "name": "Unrestricted Donation",
         },
     }
 
-    DEPOSIT_TO_ACCOUNT_REF = {
-        "value": "4",  # TODO: Replace with your Undeposited Funds or clearing account ID
-        "name": "Undeposited Funds",
-    }
-
     GIVEBUTTER_FUNDS_ACCOUNT_REF = {
-        "value": "1150040000",  # TODO: Replace with your Givebutter Funds bank account ID
+        "value": "1150040000",
         "name": "Givebutter Funds",
     }
 
     FEES_EXPENSE_ACCOUNT_REF = {
-        "value": "1150040001",  # TODO: Replace with your Givebutter Fees expense account ID
+        "value": "1150040001",
         "name": "Givebutter Fees",
     }
 
     GIVEBUTTER_VENDOR_REF = {
         "value": "63",
         "type": "VENDOR",
+    }
+else:
+    DEPOSIT_TO_ACCOUNT_REF = {
+        "value": "32",
+        "name": "Payments to Deposit",
+    }
+
+    GIVEBUTTER_FUNDS_ACCOUNT_REF = {
+        "value": "1150040005",
+        "name": "GiveButter balance account",
+    }
+
+    FEES_EXPENSE_ACCOUNT_REF = {
+        "value": "1150040006",
+        "name": "Givebutter Fees",
+    }
+
+    GIVEBUTTER_VENDOR_REF = {
+        "value": "63",
+        "type": "VENDOR",
+    }
+
+    FUND_ITEM_MAP = {
+        "CAMTBImpactFund": {
+            "value": "9",
+            "name": "The CAMTB Impact Fund",
+        },
+        "TeenAmbassador": {
+            "value": "16",
+            "name": "The Teen Ambassador Fund",
+        },
+        "Unrestricted": {
+            "value": "11",
+            "name": "Unrestricted Donation",
+        },
     }
 
 
@@ -227,6 +223,7 @@ def build_sales_receipt_payload(row):
     """Builds a QBO SalesReceipt JSON payload from a Givebutter transaction row."""
 
     ref_num = (row.get("Reference Number") or "").strip()
+    customer_id = (row.get("Contact External ID") or "").strip()
 
     amount = parse_decimal(row.get("Amount"))
     fee_covered = parse_decimal(row.get("Fee Covered"))
