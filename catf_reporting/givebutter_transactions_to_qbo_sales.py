@@ -509,7 +509,8 @@ def process_sales_receipts(
             created += 1
 
     print(f"SalesReceipts summary — Created/Previewed: {created}, Skipped: {skipped}.")
-    print(f"Missing Customer ID for {len(missing_customers)}.")
+    if missing_customers:
+        print(f"Missing Customer ID for {len(missing_customers)} customers.")
     return missing_customers, customer_id_map
 
 
