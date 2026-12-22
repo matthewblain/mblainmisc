@@ -16,17 +16,16 @@ Required Environment Variables:
 
 Usage:
     # Dry-run both transactions and payouts (prints JSON payloads only)
-    python givebutter_to_qbo_api.py --sales-receipts tx.csv --payouts payouts.csv --dry-run
+    python givebutter_transactions_to_qbo_sales.py --sales-receipts tx.csv --payouts payouts.csv --dry-run
 
-    # Create SalesReceipts only
-    python givebutter_to_qbo_api.py --sales-receipts tx.csv
+    # Create SalesReceipts only (create missing QBO Customers first)
+    python givebutter_transactions_to_qbo_sales.py --sales-receipts tx.csv --create-customers
 
     # Create Deposits only (links existing SalesReceipts in QBO)
-    python givebutter_to_qbo_api.py --payouts payouts.csv
+    python givebutter_transactions_to_qbo_sales.py --payouts payouts.csv
 
     # Run full pipeline: create SalesReceipts, then create Deposits
-    python givebutter_to_qbo_api.py --sales-receipts tx.csv --payouts payouts.csv
-
+    python givebutter_transactions_to_qbo_sales.py --sales-receipts tx.csv --payouts payouts.csv --create-customers
 
 Author: Gemini at the prompting (and testing) of mblain.
 """
@@ -44,32 +43,13 @@ from intuitlib.client import AuthClient
 import requests
 
 __author__ = "CAMTB"
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 # --- QBO Configuration Constants ---
-
-
 if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
-    # Swap over to 'sandbox' data.
-
     DEPOSIT_TO_ACCOUNT_REF = {
         "value": "4",
         "name": "Undeposited Funds",
-    }
-
-    FUND_ITEM_MAP = {
-        "CAMTBImpactFund": {
-            "value": "23",
-            "name": "The CAMTB Impact Fund",
-        },
-        "TeenAmbassador": {
-            "value": "25",
-            "name": "The Teen Ambassador Fund",
-        },
-        "Unrestricted": {
-            "value": "26",
-            "name": "Unrestricted Donation",
-        },
     }
 
     GIVEBUTTER_FUNDS_ACCOUNT_REF = {
@@ -85,6 +65,21 @@ if os.environ.get("QBO_ENV", "sandbox").lower() == "sandbox":
     GIVEBUTTER_VENDOR_REF = {
         "value": "63",
         "type": "VENDOR",
+    }
+
+    FUND_ITEM_MAP = {
+        "CAMTBImpactFund": {
+            "value": "23",
+            "name": "The CAMTB Impact Fund",
+        },
+        "TeenAmbassador": {
+            "value": "25",
+            "name": "The Teen Ambassador Fund",
+        },
+        "Unrestricted": {
+            "value": "26",
+            "name": "Unrestricted Donation",
+        },
     }
 else:
     DEPOSIT_TO_ACCOUNT_REF = {
@@ -122,8 +117,25 @@ else:
         },
     }
 
-
 DEFAULT_FUND_CODE = "Unrestricted"
+
+CONTACT_INFO_COLUMNS = [
+    "Contact ID",
+    "Contact External ID",
+    "Contact First Name",
+    "Contact Last Name",
+    "Contact Preferred First Name",
+    "Contact Type",
+    "Contact Company Name",
+    "Contact Email",
+    "Contact Phone",
+    "Contact Address Line 1",
+    "Contact Address Line 2",
+    "Contact City",
+    "Contact State",
+    "Contact Postal Code",
+    "Contact Country",
+]
 
 MEMO_FIELDS = [
     "Reference Number",
@@ -219,11 +231,90 @@ def get_item_ref(fund_code, ref_num=""):
     return FUND_ITEM_MAP[DEFAULT_FUND_CODE]
 
 
-def build_sales_receipt_payload(row):
-    """Builds a QBO SalesReceipt JSON payload from a Givebutter transaction row."""
+def get_contact_info(row):
+    """Extracts relevant Givebutter contact fields from a transaction row."""
+    return {col: (row.get(col) or "").strip() for col in CONTACT_INFO_COLUMNS}
 
+
+def find_customer_by_display_name(base_url, realm_id, access_token, display_name):
+    """Returns QBO Customer Id if DisplayName already exists, else None."""
+    if not display_name:
+        return None
+    safe_name = display_name.replace("'", "''")
+    sql = f"SELECT Id FROM Customer WHERE DisplayName = '{safe_name}'"
+    resp = requests.get(
+        f"{base_url}/{realm_id}/query",
+        headers=qbo_headers(access_token),
+        params={"query": sql},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    customers = resp.json().get("QueryResponse", {}).get("Customer", [])
+    return str(customers[0]["Id"]) if customers else None
+
+
+def build_customer_payload(contact_info):
+    """Builds a QBO Customer JSON payload from get_contact_info() output."""
+    first = contact_info.get("Contact First Name", "")
+    last = contact_info.get("Contact Last Name", "")
+    company = contact_info.get("Contact Company Name", "")
+    email = contact_info.get("Contact Email", "")
+    phone = contact_info.get("Contact Phone", "")
+    contact_type = contact_info.get("Contact Type", "").lower()
+
+    if company and contact_type == "organization":
+        display_name = company
+    else:
+        display_name = f"{first} {last}".strip() or company or email
+
+    payload = {"DisplayName": display_name[:500]}
+    if first:
+        payload["GivenName"] = first[:100]
+    if last:
+        payload["FamilyName"] = last[:100]
+    if company:
+        payload["CompanyName"] = company[:100]
+    if email:
+        payload["PrimaryEmailAddr"] = {"Address": email[:100]}
+    if phone:
+        payload["PrimaryPhone"] = {"FreeFormNumber": phone[:30]}
+
+    bill_addr = {
+        k: v
+        for k, v in {
+            "Line1": contact_info.get("Contact Address Line 1", ""),
+            "Line2": contact_info.get("Contact Address Line 2", ""),
+            "City": contact_info.get("Contact City", ""),
+            "CountrySubDivisionCode": contact_info.get("Contact State", ""),
+            "PostalCode": contact_info.get("Contact Postal Code", ""),
+            "Country": contact_info.get("Contact Country", ""),
+        }.items()
+        if v
+    }
+    if bill_addr:
+        payload["BillAddr"] = bill_addr
+
+    return payload
+
+
+def create_customer(base_url, realm_id, access_token, payload):
+    """Posts a new Customer payload to QuickBooks Online."""
+    resp = requests.post(
+        f"{base_url}/{realm_id}/customer",
+        headers=qbo_headers(access_token),
+        json=payload,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json()["Customer"]
+
+
+def build_sales_receipt_payload(row, customer_id):
+    """Builds a QBO SalesReceipt JSON payload from a Givebutter transaction row."""
     ref_num = (row.get("Reference Number") or "").strip()
-    customer_id = (row.get("Contact External ID") or "").strip()
+    cust_id = (customer_id or "").strip()
+    if not cust_id:
+        return None
 
     amount = parse_decimal(row.get("Amount"))
     fee_covered = parse_decimal(row.get("Fee Covered"))
@@ -270,7 +361,7 @@ def build_sales_receipt_payload(row):
     return {
         "DocNumber": f"givebutter-{ref_num}"[:21] if ref_num else "",
         "TxnDate": format_iso_date(raw_date),
-        "CustomerRef": {"value": customer_id},
+        "CustomerRef": {"value": cust_id},
         "DepositToAccountRef": DEPOSIT_TO_ACCOUNT_REF,
         "PrivateNote": build_memo(row),
         "Line": lines,
@@ -281,7 +372,7 @@ def find_sales_receipt_by_doc_number(base_url, realm_id, access_token, doc_numbe
     """Returns (Id, TotalAmt, private_note) for a SalesReceipt matching DocNumber."""
     if not doc_number:
         return None
-    safe_doc = doc_number.replace("'", "\\'")
+    safe_doc = doc_number.replace("'", "''")
     sql = f"SELECT Id, TotalAmt, PrivateNote FROM SalesReceipt WHERE DocNumber = '{safe_doc}'"
     resp = requests.get(
         f"{base_url}/{realm_id}/query",
@@ -309,36 +400,16 @@ def create_sales_receipt(base_url, realm_id, access_token, payload):
     return resp.json()["SalesReceipt"]
 
 
-def get_contact_info(row):
-    CONTACT_INFO_COLUMNS = [
-        "Contact ID",
-        "Contact External ID",
-        "Contact First Name",
-        "Contact Last Name",
-        "Contact Preferred First Name",
-        "Contact Type",
-        "Contact Company Name",
-        "Contact Email",
-        "Contact Phone",
-        "Contact Address Line 1",
-        "Contact Address Line 2",
-        "Contact City",
-        "Contact State",
-        "Contact Postal Code",
-        "Contact Country",
-    ]
-
-    contact_info = dict([(c, row.get(c, "").strip()) for c in CONTACT_INFO_COLUMNS])
-    return contact_info
-
-
-def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
+def process_sales_receipts(
+    csv_file, qbo_session=None, dry_run=False, create_customers=False
+):
     """Reads a Givebutter transaction CSV and creates SalesReceipts in QBO."""
     base_url, realm_id, access_token = qbo_session or (None, None, None)
     created = 0
     skipped = 0
 
     missing_customers = {}
+    customer_id_map = {}
 
     with open(csv_file, mode="r", encoding="utf-8-sig") as infile:
         reader = csv.DictReader(infile)
@@ -363,18 +434,55 @@ def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
                 continue
 
             customer_id = (row.get("Contact External ID") or "").strip()
+            contact_id = (row.get("Contact ID") or "").strip()
+
+            if not customer_id and create_customers:
+                if contact_id in customer_id_map:
+                    customer_id = customer_id_map[contact_id]
+                else:
+                    contact_info = get_contact_info(row)
+                    cust_payload = build_customer_payload(contact_info)
+                    if dry_run:
+                        print(f"[DRY RUN] Customer '{cust_payload['DisplayName']}':")
+                        print(json.dumps(cust_payload, indent=2))
+                        customer_id = f"<new:{contact_id}>"
+                    else:
+                        existing_id = find_customer_by_display_name(
+                            base_url,
+                            realm_id,
+                            access_token,
+                            cust_payload["DisplayName"],
+                        )
+                        if existing_id:
+                            customer_id = existing_id
+                            print(
+                                f"Matched existing Customer Id={customer_id} "
+                                f"DisplayName='{cust_payload['DisplayName']}'."
+                            )
+                        else:
+                            cust = create_customer(
+                                base_url, realm_id, access_token, cust_payload
+                            )
+                            customer_id = str(cust["Id"])
+                            print(
+                                f"Created Customer Id={customer_id} "
+                                f"DisplayName='{cust['DisplayName']}'."
+                            )
+                    if contact_id:
+                        customer_id_map[contact_id] = customer_id
+
             if not customer_id:
                 print(
                     f"Warning: Skipping transaction '{ref_num}' (missing Contact External ID).",
                     file=sys.stderr,
                 )
                 skipped += 1
-                contact_id = (row.get("Contact ID") or "").strip()
-                if contact_id not in missing_customers:
-                    missing_customers[contact_id] = get_contact_info(row)
+                key = contact_id or f"ref:{ref_num}"
+                if key not in missing_customers:
+                    missing_customers[key] = get_contact_info(row)
                 continue
 
-            payload = build_sales_receipt_payload(row)
+            payload = build_sales_receipt_payload(row, customer_id)
             if not payload:
                 skipped += 1
                 continue
@@ -402,7 +510,7 @@ def process_sales_receipts(csv_file, qbo_session=None, dry_run=False):
 
     print(f"SalesReceipts summary — Created/Previewed: {created}, Skipped: {skipped}.")
     print(f"Missing Customer ID for {len(missing_customers)}.")
-    return missing_customers
+    return missing_customers, customer_id_map
 
 
 def build_deposit_payload(txn_date, doc_numbers, fee_total, memo, qbo_session=None):
@@ -540,7 +648,6 @@ def process_payouts(csv_file, qbo_session=None, dry_run=False):
     skipped = 0
 
     for (tx_ref, payout_ref, posted_date), batch in sorted(tx_batches.items()):
-
         if not batch["doc_numbers"]:
             skipped += 1
             continue
@@ -602,6 +709,11 @@ def parse_args():
         help="Path to Givebutter Payouts CSV export.",
     )
     parser.add_argument(
+        "--create-customers",
+        action="store_true",
+        help="Create QBO Customers for rows missing Contact External ID.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print JSON payloads without connecting to QuickBooks Online.",
@@ -620,14 +732,23 @@ def main():
         qbo_session = None if args.dry_run else get_qbo_session()
 
         if args.sales_receipts:
-            missing_customers = process_sales_receipts(
-                args.sales_receipts, qbo_session=qbo_session, dry_run=args.dry_run
+            missing_customers, customer_id_map = process_sales_receipts(
+                args.sales_receipts,
+                qbo_session=qbo_session,
+                dry_run=args.dry_run,
+                create_customers=args.create_customers,
             )
         else:
-            missing_customers = None
+            missing_customers, customer_id_map = None, None
 
         if args.payouts:
-            process_payouts(args.payouts, qbo_session=qbo_session, dry_run=args.dry_run)
+            process_payouts(
+                args.payouts, qbo_session=qbo_session, dry_run=args.dry_run
+            )
+
+        if customer_id_map:
+            print("Created/Matched Customers (Contact ID -> QBO Customer Id)")
+            print(json.dumps(customer_id_map, indent=2))
 
         if missing_customers:
             print("Missing Customers")
