@@ -20,8 +20,8 @@ Usage:
     python qbo_donation_report_template.py --template MonthlyReportTemplate.xltx ^
         --start-date 2026-01-01 --end-date 2026-06-30 ^
         --output "CATF-CAMTB-donation-report-June-2026.xlsx"
-        
-        
+
+
 Written by Google Gemini prompted by mblain Dec2026.
 """
 
@@ -122,6 +122,10 @@ def extract_rows(transactions, dept_map):
         except ValueError:
             txn_date = raw_date
 
+        doc_number = txn.get("DocNumber", "")
+        txn_id = txn.get("Id", "")
+        txn_type = txn.get("TxnType", "")
+
         dept_ref = txn.get("DepartmentRef") or {}
         dept_id = str(dept_ref.get("value", "")) if dept_ref else ""
         division = dept_ref.get("name") or dept_map.get(dept_id, "")
@@ -142,6 +146,9 @@ def extract_rows(transactions, dept_map):
                     "txn_date": txn_date,
                     "product_name": product_name,
                     "description": description,
+                    "txn_type": txn_type,
+                    "txn_id": txn_id,
+                    "doc_number": doc_number,
                     "amount": amount,
                     "division": division.strip(),
                 }
@@ -229,6 +236,9 @@ def write_from_template(template_path, output_path, rows, start_dt, end_dt):
         amt_cell.number_format = '#,##0.00;(#,##0.00);"-"'
 
         ws.cell(row=rr, column=min_col + 5, value=r["division"])
+        ws.cell(row=rr, column=min_col + 6, value=r["txn_type"])
+        ws.cell(row=rr, column=min_col + 7, value=r["txn_id"])
+        ws.cell(row=rr, column=min_col + 8, value=r["doc_number"])
 
     # 4. Resize SalesDetailsTable (and its AutoFilter) to match the new row count
     new_max_row = max(data_start_row, data_start_row + len(rows) - 1)
@@ -305,10 +315,15 @@ def main():
         sales_receipts = qbo_query_all(
             base_url, realm_id, access_token, "SalesReceipt", where
         )
+        for r in sales_receipts:
+            r["TxnType"] = "salesreceipt"
         print(f"Found ({len(sales_receipts)}) SalesReceipts.")
 
         print(f"Fetching Invoices ({args.start_date} to {args.end_date})...")
         invoices = qbo_query_all(base_url, realm_id, access_token, "Invoice", where)
+        for i in invoices:
+            i["TxnType"] = "invoice"
+
         print(f"Found ({len(invoices)}) SalesReceipts.")
 
         rows = extract_rows(sales_receipts + invoices, dept_map)
