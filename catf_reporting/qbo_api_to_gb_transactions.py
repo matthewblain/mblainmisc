@@ -27,8 +27,8 @@ Usage:
     # Live upload to Givebutter + write soft-credits sidecar
     python qbo_api_to_gb_transactions.py --start-date 2026-01-01 --end-date 2026-06-30 ^
         --campaign-code YOUR_CAMPAIGN --output-softcredits soft_credits.csv
-        
-        
+
+
 Author: Gemini on prompting by mblain then significant further edits.
 """
 
@@ -39,6 +39,7 @@ from enum import Enum
 import csv
 import json
 import os
+import pprint
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -320,10 +321,11 @@ def extract_qbo_transactions(
 
         line_number = 0
         for line in txn.get("Line", []):
-            line_number += 1
-            txn_id = f"{txn_id}#{line_number}"
             if line.get("DetailType") != "SalesItemLineDetail":
                 continue
+
+            txn_line_id = f"{txn_id}#{line_number}"
+            line_number += 1
 
             detail = line.get("SalesItemLineDetail") or {}
             item_ref = detail.get("ItemRef") or {}
@@ -332,13 +334,13 @@ def extract_qbo_transactions(
 
             if fund_code == "INVALID":
                 print(
-                    f"[SKIP] {txn_type} {txn_id} Product/Service '{product_service}' marked INVALID."
+                    f"[SKIP] {txn_type} {txn_line_id} Product/Service '{product_service}' marked INVALID."
                 )
                 continue
 
             amount = float(line.get("Amount") or 0.0)
             if amount <= 0:
-                print(f"[SKIP] {txn_type} {txn_id} Negative amount '{amount}'.")
+                print(f"[SKIP] {txn_type} {txn_line_id} Negative amount '{amount}'.")
                 continue
 
             method = TransactionMethod.OTHER  # TODO: Figure out a better mapping.
@@ -350,19 +352,19 @@ def extract_qbo_transactions(
             internal_note_info: Dict[str, Any] = {}
             if txn_type == "SalesReceipt":
                 internal_note_info["source"] = (
-                    f"https://qbo.intuit.com/app/salesreceipt?txnId={txn_id}"
+                    f"https://qbo.intuit.com/app/salesreceipt?txnId={txn_line_id}"
                 )
             elif txn_type == "Invoice":
                 internal_note_info["source"] = (
-                    f"https://qbo.intuit.com/app/invoice?txnId={txn_id}"
+                    f"https://qbo.intuit.com/app/invoice?txnId={txn_line_id}"
                 )
             internal_note_info["imported_at"] = import_timestamp
 
-            # We're using "Department" to track which dibursement (if any)
+            # We're using "Department" to track which disbursement (if any)
             # this transaction is associated with.
 
             if dept_name:
-                internal_note_info["DisbursementId"] = dept_name
+                internal_note_info["disbursement"] = dept_name
 
             # Check if this is a DAF type situation.
             # That is, there's a parent ID for the customer. The true
@@ -376,7 +378,7 @@ def extract_qbo_transactions(
                     or customer_id
                 )
                 soft_credit = {
-                    "external_transaction_id": txn_id,
+                    "external_transaction_id": txn_line_id,
                     "transaction_amount": amount,
                     "contact_external_id": customer_id,
                     "note": f"DAF {fqn}",
@@ -385,6 +387,12 @@ def extract_qbo_transactions(
                 cust_info = customers_map.get(parent_ref)
                 internal_note_info["attribution"] = soft_credit
 
+            description = (line.get("Description") or "").strip() or None
+            if description:
+                internal_note_info["description"] = description or ""
+            if "PrivateNote" in txn:
+                internal_note_info["private-note"] = txn["PrivateNote"]
+
             req = StoreTransactionRequest(
                 campaign_code=campaign_code,
                 amount=amount,
@@ -392,11 +400,11 @@ def extract_qbo_transactions(
                 fund_code=fund_code or None,
                 transacted_at=txn_date or None,
                 external_label=external_label,
-                external_id=txn_id,
-                internal_note=json.dumps(internal_note_info),
+                external_id=txn_line_id,
+                internal_note=json.dumps(internal_note_info, sort_keys=True),
                 contact_external_id=customer_id or None,
                 currency="USD",
-                description=(line.get("Description") or "").strip() or None,
+                description=description,
             )
             # Add contact info to create new contacts if needed.
             # Companies have a companyname. Individuals do not.
@@ -521,8 +529,8 @@ def write_csv(data: List[Dict[str, Any]], file_path: str) -> None:
         print(f"[WARN] No data to write for {file_path}")
         return
 
-    keys = list({key for item in data for key in item.keys()})
-    with open(file_path, mode="w", encoding="utf-8-sig", newline="") as f:
+    keys = sorted({key for item in data for key in item.keys()})
+    with open(file_path, mode="w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()
         writer.writerows(data)
@@ -559,7 +567,7 @@ def parse_args() -> argparse.Namespace:
         "--output-results", help="Optional path to save upload results JSON."
     )
     parser.add_argument(
-        "--output-softcredits", help="Optional path to save soft credits JSON."
+        "--output-softcredits", help="Optional path to save soft credits CSV."
     )
     return parser.parse_args()
 
@@ -578,7 +586,6 @@ def main() -> None:
         customers_map = fetch_customers_map(base_url, realm_id, access_token)
         dept_map = fetch_departments_map(base_url, realm_id, access_token)
 
-        # import pprint
         # pprint.pprint(customers_map)
         # pprint.pprint(dept_map)
 
@@ -588,13 +595,15 @@ def main() -> None:
         sales_receipts = qbo_query_all(
             base_url, realm_id, access_token, "SalesReceipt", where
         )
+
         invoices = qbo_query_all(base_url, realm_id, access_token, "Invoice", where)
 
         tagged_txns = [("SalesReceipt", r) for r in sales_receipts] + [
             ("Invoice", i) for i in invoices
         ]
+        # pprint.pprint(tagged_txns)
 
-        import_timestamp = datetime.now().isoformat()
+        import_timestamp = datetime.now().isoformat(timespec="seconds")
         payloads, soft_credits = extract_qbo_transactions(
             tagged_txns,
             customers_map=customers_map,
