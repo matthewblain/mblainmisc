@@ -32,6 +32,8 @@ import os
 import sys
 
 from intuitlib.client import AuthClient
+from qbo_auth import get_qbo_session
+
 import openpyxl
 from openpyxl.utils import get_column_letter, range_boundaries
 import requests
@@ -44,22 +46,6 @@ QBO_BASE_URLS = {
 TABLE_NAME = "SalesDetailsTable"
 DEFINED_NAME_DATE_RANGE = "DateOfSalesDetail"
 DEFINED_NAME_GENERATED = "dategenerated"
-
-
-def get_qbo_session():
-    """Refreshes and returns (base_url, realm_id, access_token) for QBO."""
-    env = os.environ.get("QBO_ENV", "sandbox").lower()
-    if env not in QBO_BASE_URLS:
-        raise ValueError(f"QBO_ENV must be 'sandbox' or 'production', got '{env}'.")
-
-    auth_client = AuthClient(
-        client_id=os.environ["QBO_CLIENT_ID"],
-        client_secret=os.environ["QBO_CLIENT_SECRET"],
-        redirect_uri="https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl",
-        environment=env,
-    )
-    auth_client.refresh(refresh_token=os.environ["QBO_REFRESH_TOKEN"])
-    return QBO_BASE_URLS[env], os.environ["QBO_REALM_ID"], auth_client.access_token
 
 
 def qbo_headers(access_token):
