@@ -7,7 +7,7 @@ optionally posts them to Givebutter's v1 Transactions API.
 Saves a csv file for use to import soft credits.
 
 Prerequisites:
-    pip install intuit-oauth requests
+    uv add intuit-oauth keyring requests
 
 Required Environment Variables (QBO):
     QBO_CLIENT_ID       Intuit Developer App Client ID
@@ -45,15 +45,10 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from intuitlib.client import AuthClient
 import requests
 
 GIVEBUTTER_API_URL = "https://api.givebutter.com/v1/transactions"
 
-QBO_BASE_URLS = {
-    "sandbox": "https://sandbox-quickbooks.api.intuit.com/v3/company",
-    "production": "https://quickbooks.api.intuit.com/v3/company",
-}
 
 PRODUCT_SERVICE_MAP = {
     "Corporate Matching Gift": "CAMTBImpactFund",
@@ -251,6 +246,18 @@ def fetch_customers_map(
     return {str(c["Id"]): c for c in customers if "Id" in c}
 
 
+def fetch_customer_types_map(
+    base_url: str, realm_id: str, access_token: str
+) -> Dict[str, str]:
+    """Fetches QBO CustomerTypes keyed by Id string."""
+    customer_types = qbo_query_all(base_url, realm_id, access_token, "CustomerType")
+    return {
+        str(ct["Id"]): (ct.get("Name") or "").strip()
+        for ct in customer_types
+        if "Id" in ct
+    }
+
+
 def fetch_departments_map(
     base_url: str, realm_id: str, access_token: str
 ) -> Dict[str, str]:
@@ -266,6 +273,7 @@ def fetch_departments_map(
 def extract_qbo_transactions(
     transactions: List[Tuple[str, Dict[str, Any]]],
     customers_map: Dict[str, Dict[str, Any]],
+    customer_types_map: Dict[str, Dict[str, Any]],
     dept_map: Dict[str, str],
     import_timestamp: str,
     campaign_code: str,
@@ -309,8 +317,8 @@ def extract_qbo_transactions(
             if line.get("DetailType") != "SalesItemLineDetail":
                 continue
 
-            txn_line_id = f"{txn_id}#{line_number}"
             line_number += 1
+            txn_line_id = f"{txn_id}#{line_number}"
 
             detail = line.get("SalesItemLineDetail") or {}
             item_ref = detail.get("ItemRef") or {}
@@ -362,14 +370,32 @@ def extract_qbo_transactions(
                     or cust_info.get("DisplayName")
                     or customer_id
                 )
+                attribted_to = customer_id
+                customer_id = str(parent_ref).strip()
+                # RESET CUSTOMER INFO here.
+                cust_info = customers_map.get(parent_ref)
+                # TODO : Add a second attribution for 'corporate match' donations.
+                donor_type_ref = cust_info.get("CustomerTypeRef") or {}
+                type_id = str(donor_type_ref.get("value") or "").strip()
+                donor_type = (
+                    customer_types_map.get(type_id)
+                    or (donor_type_ref.get("name") or "").strip()
+                    or "DAF"
+                )
+                donor_name = (
+                    cust_info.get("FullyQualifiedName")
+                    or cust_info.get("DisplayName")
+                    or customer_id
+                )
                 soft_credit = {
                     "external_transaction_id": txn_line_id,
                     "transaction_amount": amount,
-                    "contact_external_id": customer_id,
-                    "note": f"DAF {fqn}",
+                    "contact_external_id": attribted_to,
+                    "note": f"{donor_type}: {donor_name}\n"
+                    f"Date: {txn_date}\n"
+                    f"Transaction id: {txn_line_id}\n",
                 }
-                customer_id = str(parent_ref).strip()
-                cust_info = customers_map.get(parent_ref)
+
                 internal_note_info["attribution"] = soft_credit
 
             description = (line.get("Description") or "").strip() or None
@@ -569,9 +595,11 @@ def main() -> None:
 
         print("Fetching QBO Customers and Departments...")
         customers_map = fetch_customers_map(base_url, realm_id, access_token)
+        customer_types_map = fetch_customer_types_map(base_url, realm_id, access_token)
         dept_map = fetch_departments_map(base_url, realm_id, access_token)
 
         # pprint.pprint(customers_map)
+        # pprint.pprint(customer_types_map)
         # pprint.pprint(dept_map)
 
         print(
@@ -592,6 +620,7 @@ def main() -> None:
         payloads, soft_credits = extract_qbo_transactions(
             tagged_txns,
             customers_map=customers_map,
+            customer_types_map=customer_types_map,
             dept_map=dept_map,
             import_timestamp=import_timestamp,
             campaign_code=args.campaign_code,
