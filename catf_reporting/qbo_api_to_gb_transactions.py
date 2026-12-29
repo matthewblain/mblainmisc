@@ -396,7 +396,7 @@ def extract_qbo_transactions(
                     f"Transaction id: {txn_line_id}\n",
                 }
 
-                internal_note_info["attribution"] = soft_credit
+                internal_note_info["attribution"] = fqn
 
             description = (line.get("Description") or "").strip() or None
             if description:
@@ -419,6 +419,9 @@ def extract_qbo_transactions(
             )
             # Add contact info to create new contacts if needed.
             # Companies have a companyname. Individuals do not.
+            # Warning: The API makes every new entry a 'contact' (invidividual)
+            # not a 'company'. You can 'convert' it in the UI.
+            # TODO: Flag off this feature/raise an error if contact not found?
             if cust_info.get("CompanyName"):
                 req.company = cust_info.get("CompanyName")
             else:
