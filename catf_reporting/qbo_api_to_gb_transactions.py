@@ -718,7 +718,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--grantee-id-lookup-key",
-        default="CAMTB-GB-id",
+        default="CAMTB_GB_ID",
         help=(
             "Key name for JSON Dict kept in QBO Notes Column which contains "
             "the Givebutter ID to attribute donations to. "
@@ -821,7 +821,7 @@ def main() -> None:
                 if args.output_softcredits:
                     write_csv(soft_credits, args.output_softcredits)
                     print(f"Wrote soft credits to {args.output_softcredits}")
-                return 1
+                sys.exit(1)
 
         successes, failures = upload_transactions_to_givebutter(payloads, args.api_key)
         attach_givebutter_ids_to_soft_credits(successes, soft_credits)
