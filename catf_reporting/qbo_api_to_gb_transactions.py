@@ -35,15 +35,17 @@ Required/Optional Environment Variables (Givebutter):
 
 Usage (Windows CMD):
     # Dry-run (fetches from QBO, prints/saves payloads, no Givebutter POSTs)
-    python qbo_api_to_gb_transactions.py --start-date 2026-01-01 --end-date 2026-06-30 ^
+    uv run python qbo_api_to_gb_transactions.py ^
+        --start-date 2026-01-01 --end-date 2026-06-30 ^
         --campaign-code YOUR_CAMPAIGN --dry-run
 
     # Live upload to Givebutter + write soft-credits sidecar
-    python qbo_api_to_gb_transactions.py --start-date 2026-01-01 --end-date 2026-06-30 ^
+    uv run python qbo_api_to_gb_transactions.py ^
+        --start-date 2026-01-01 --end-date 2026-06-30 ^
         --campaign-code YOUR_CAMPAIGN --output-softcredits soft_credits.csv
 
     # Live upload in Grantee fixed-contact mode
-    uv run python qbo_api_to_gb_transactions_catf.py ^
+    uv run python qbo_api_to_gb_transactions.py ^
         --start-date 2026-01-01 --end-date 2026-06-30 ^
         --campaign-code YOUR_CAMPAIGN ^
         --grantor-contact-external-id CATF-ORG ^
