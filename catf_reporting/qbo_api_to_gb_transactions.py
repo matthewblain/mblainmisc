@@ -44,6 +44,8 @@ Usage (Windows CMD):
         --start-date 2026-01-01 --end-date 2026-06-30 ^
         --campaign-code YOUR_CAMPAIGN --output-softcredits soft_credits.csv
 
+    # Note in grantee mode, the grantor-contact-external-id is an external ID
+    # While the grantee_id_lookup_key points to a Givebutter Contact ID.
     # Live upload in Grantee fixed-contact mode
     uv run python qbo_api_to_gb_transactions.py ^
         --start-date 2026-01-01 --end-date 2026-06-30 ^
@@ -59,6 +61,7 @@ from datetime import datetime
 from enum import Enum
 import json
 import os
+import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -310,6 +313,24 @@ def _resolve_donor_type(
     )
 
 
+_JSON_BLOCK_RE = re.compile(r"\{[^{}]*\}")
+
+
+def extract_notes_meta(notes: Optional[str]) -> Dict[str, Any]:
+    """Extracts the last JSON object embedded in a QBO Customer Notes field."""
+    if not notes:
+        return {}
+    matches = _JSON_BLOCK_RE.findall(notes)
+    for raw in reversed(matches):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+    return {}
+
+
 def extract_qbo_transactions(
     transactions: List[Tuple[str, Dict[str, Any]]],
     customers_map: Dict[str, Dict[str, Any]],
@@ -319,6 +340,7 @@ def extract_qbo_transactions(
     campaign_code: str,
     external_label: str = "QBO-CATF",
     grantor_contact_external_id: Optional[str] = None,
+    grantee_id_lookup_key: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Transforms QBO SalesReceipt and Invoice JSON records into Givebutter payloads.
 
@@ -361,6 +383,16 @@ def extract_qbo_transactions(
             (txn.get("CustomerRef") or {}).get("value") or ""
         ).strip()
 
+        leaf_customer_id = base_customer_id
+        leaf_cust_info = customers_map[leaf_customer_id]
+        leaf_fqn = (
+            leaf_cust_info.get("FullyQualifiedName")
+            or leaf_cust_info.get("DisplayName")
+            or leaf_customer_id
+        )
+        parent_ref = (leaf_cust_info.get("ParentRef") or {}).get("value")
+        leaf_cust_extra_info = extract_notes_meta(leaf_cust_info.get("Notes"))
+
         line_number = 0
         for line in txn.get("Line", []):
             if line.get("DetailType") != "SalesItemLineDetail":
@@ -395,15 +427,6 @@ def extract_qbo_transactions(
 
             method = TransactionMethod.OTHER
 
-            leaf_customer_id = base_customer_id
-            leaf_cust_info = customers_map[leaf_customer_id]
-            leaf_fqn = (
-                leaf_cust_info.get("FullyQualifiedName")
-                or leaf_cust_info.get("DisplayName")
-                or leaf_customer_id
-            )
-            parent_ref = (leaf_cust_info.get("ParentRef") or {}).get("value")
-
             internal_note_info: Dict[str, Any] = {}
             if txn_type == "SalesReceipt":
                 internal_note_info["source"] = (
@@ -431,25 +454,43 @@ def extract_qbo_transactions(
             tx_contact_info: Optional[Dict[str, Any]] = None
 
             if grantor_contact_external_id:
-                # Fixed CATF contact mode:
-                # - Transaction contact is always the fixed CATF external ID.
+                # Grantee mode:
+                # - Transaction contact is always the fixed grantor external ID.
                 # - Description is the donor's FullyQualifiedName and the
                 #   category.
                 # - Every transaction gets a SoftCredit for the leaf customer.
+                # - Contact ID is found from the note in the QBO customer.
+
                 tx_contact_external_id = grantor_contact_external_id
-                donor_type = _resolve_donor_type(
-                    leaf_cust_info, customer_types_map, default="Donor"
-                )
+
+                if parent_ref:
+                    parent_info = customers_map.get(parent_ref)
+                    donor_type = _resolve_donor_type(
+                        parent_info, customer_types_map, default="DAF"
+                    )
+                else:
+                    donor_type = "Donor"
+
+                # The contact ID is looked up from the QBO contact "Note".
+                # QBO doesn't have a reliable mechanism to store custom fields.
+                # Note: This is the *Givebutter* ID, not the *External* ID.
+                grantee_id = leaf_cust_extra_info.get(grantee_id_lookup_key)
+                if not grantee_id:
+                    print(
+                        f"[WARNING] Could not find grantee contact ID. Txn={txn_id} Contact={leaf_customer_id}.",
+                        file=sys.stderr,
+                    )
+
                 soft_credit = {
                     "external_transaction_id": txn_line_id,
                     "transaction_amount": amount,
-                    "contact_external_id": leaf_customer_id,
                     "note": (
                         f"{donor_type}: {leaf_fqn}\n"
                         f"Date: {txn_date}\n"
                         f"Fund: {fund_code}\n"
                         f"Transaction id: {txn_line_id}"
                     ),
+                    "contact_id": grantee_id,
                 }
                 internal_note_info["donor"] = leaf_fqn
                 # Clear out a bunch of the internal note.
@@ -472,9 +513,11 @@ def extract_qbo_transactions(
                 # A ParentRef indiciates a DAF type situation.  The true
                 # donor is the parent, the attribution goes to the leaf.
                 description = line_description
+
                 if parent_ref:
+                    parent_info = customers_map.get(parent_ref)
                     donor_type = _resolve_donor_type(
-                        leaf_cust_info, customer_types_map, default="DAF"
+                        parent_info, customer_types_map, default="DAF"
                     )
                     soft_credit = {
                         "external_transaction_id": txn_line_id,
@@ -674,6 +717,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--grantee-id-lookup-key",
+        default="CAMTB-GB-id",
+        help=(
+            "Key name for JSON Dict kept in QBO Notes Column which contains "
+            "the Givebutter ID to attribute donations to. "
+        ),
+    )
+    parser.add_argument(
         "--api-key",
         default=os.environ.get("GIVEBUTTER_API_KEY", ""),
         help="Givebutter API key (defaults to GIVEBUTTER_API_KEY env var).",
@@ -737,6 +788,7 @@ def main() -> None:
             campaign_code=args.campaign_code,
             external_label=args.external_label,
             grantor_contact_external_id=args.grantor_contact_external_id,
+            grantee_id_lookup_key=args.grantee_id_lookup_key,
         )
         print(
             f"Prepared {len(payloads)} Givebutter payloads and {len(soft_credits)} soft credits."
@@ -755,6 +807,21 @@ def main() -> None:
                 write_csv(soft_credits, args.output_softcredits)
                 print(f"Wrote soft credits to {args.output_softcredits}")
             return
+
+        if args.grantor_contact_external_id:
+            # Check that all soft credits have valid contact ids.
+            sc_missing_id_count = sum(
+                1 for sc in soft_credits if not sc.get("contact_id")
+            )
+            if sc_missing_id_count:
+                print(
+                    f"[FAILURE] Some soft credits ({sc_missing_id_count}/{len(soft_credits)}) are missing contact id. "
+                    "Not uploading transactions to prevent missing credits later."
+                )
+                if args.output_softcredits:
+                    write_csv(soft_credits, args.output_softcredits)
+                    print(f"Wrote soft credits to {args.output_softcredits}")
+                return 1
 
         successes, failures = upload_transactions_to_givebutter(payloads, args.api_key)
         attach_givebutter_ids_to_soft_credits(successes, soft_credits)
