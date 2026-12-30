@@ -266,13 +266,22 @@ def main() -> None:
                 )
                 errors += 1
                 continue
+            
+            display_name = (
+                cust.get("DisplayName") or cust.get("FullyQualifiedName") or qbo_cid
+            )
+            
+            if gb_contact_id == "#N/A":
+                print(
+                    f"[ERROR] Customer {qbo_cid} ({display_name}) has GB id #N/A."
+                )
+                errors += 1
+                continue
 
             updates = {args.grantee_id_lookup_key: gb_contact_id}
             old_notes = cust.get("Notes") or ""
             new_notes = upsert_notes_meta(old_notes, updates)
-            display_name = (
-                cust.get("DisplayName") or cust.get("FullyQualifiedName") or qbo_cid
-            )
+
 
             if new_notes == old_notes:
                 print(
